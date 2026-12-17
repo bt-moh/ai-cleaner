@@ -1,33 +1,33 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -uo pipefail
 
+# name: "detection|remove_command|data_dirs"
 declare -A AGENTS=(
-  [claude-code]="@anthropic-ai/claude-code|~/.claude|~/.claude.json|~/.local/share/claude-code"
-  [codex]="@openai/codex|~/.codex|~/.local/share/codex|~/.local/bin/codex"
-  [gemini-cli]="@google/gemini-cli|~/.gemini|~/.local/share/gemini-cli"
-  [copilot]="@github/copilot|~/.copilot|~/.local/share/copilot"
-  [opencode]="opencode-ai|~/.opencode|~/.config/opencode"
-  [aider]="aider-chat|~/.aider"
+  [claude-code]="which claude|rm -f ~/.local/bin/claude && rm -rf ~/.local/share/claude|~/.claude|~/.claude.json|~/.cache/claude-cli-nodejs"
+  [codex]="which codex|rm -f ~/.local/bin/codex && rm -rf ~/.local/share/codex|~/.codex"
+  [gemini-cli]="which gemini|rm -f ~/.local/bin/gemini && rm -rf ~/.local/share/gemini-cli|~/.gemini"
+  [copilot]="which copilot|rm -f ~/.local/bin/copilot && rm -rf ~/.local/share/copilot|~/.copilot"
+  [opencode]="which opencode|npm uninstall -g opencode-ai 2>/dev/null; rm -f ~/.local/bin/opencode|~/.opencode|~/.config/opencode"
+  [aider]="which aider|pip uninstall -y aider-chat 2>/dev/null; rm -f ~/.local/bin/aider|~/.aider"
 )
 
 echo "=== Scanning for AI coding agents ==="
 found=()
 for name in "${!AGENTS[@]}"; do
   IFS='|' read -ra parts <<< "${AGENTS[$name]}"
-  pkg="${parts[0]}"
-  # Check npm
-  if npm list -g "$pkg" --depth=0 2>/dev/null | grep -q "$pkg"; then
-    found+=("$name"); echo "  [npm] $name ($pkg)"
+  detect="${parts[0]}"
+  # Primary: is the binary on PATH?
+  if command -v "$name" &>/dev/null || eval "$detect" &>/dev/null; then
+    found+=("$name")
+    echo "  [binary] $name → $(command -v "$name" 2>/dev/null || eval "$detect" 2>/dev/null)"
+    continue
   fi
-  # Check pip
-  if pip show "${pkg//-/_}" 2>/dev/null | grep -q "^Name"; then
-    found+=("$name"); echo "  [pip] $name ($pkg)"
-  fi
-  # Check config dirs
-  for d in "${parts[@]:1}"; do
-    [[ -e "$HOME/${d#\~}" || -e "${d/#\~/$HOME}" ]] && {
-      [[ " ${found[*]:-} " != *" $name "* ]] && found+=("$name")
-      echo "  [data] $name → $d"
+  # Secondary: config/data dirs exist (installed but not on PATH)
+  for d in "${parts[@]:3}"; do
+    [[ -e "$HOME/${d#\~}" ]] && {
+      found+=("$name")
+      echo "  [data] $name → ${d}"
+      break
     }
   done
 done
@@ -35,31 +35,36 @@ done
 [[ ${#found[@]} -eq 0 ]] && { echo "Nothing found."; exit 0; }
 
 echo ""
-echo "Found: ${found[*]}"
-read -rp "Remove ALL? [y/N] " confirm
+printf "  %-15s\n" "${found[@]}"
+echo ""
+read -rp "Remove all listed? [y/N] " confirm
 [[ "$confirm" =~ ^[yY] ]] || exit 0
 
 for name in "${found[@]}"; do
   IFS='|' read -ra parts <<< "${AGENTS[$name]}"
-  echo "→ Uninstalling $name..."
-  npm uninstall -g "${parts[0]}" 2>/dev/null || true
-  pip uninstall -y "${parts[0]//-/_}" 2>/dev/null || true
-  for d in "${parts[@]:1}"; do
-    path="${d/#\~/$HOME}"
-    rm -rf "$path" && echo "  removed $path"
+  echo "→ Removing $name..."
+  eval "${parts[1]}" 2>/dev/null
+  for d in "${parts[@]:3}"; do
+    path="$HOME/${d#\~}"
+    [[ -e "$path" ]] && rm -rf "$path" && echo "  removed $path"
   done
 done
 
-# Clean shell profiles & gitconfig
+# Shell profiles: remove PATH additions & aliases
 for profile in ~/.bashrc ~/.zshrc ~/.profile ~/.bash_profile; do
-  [[ -f "$profile" ]] && sed -i.bak '/claude\|codex\|gemini\|copilot\|opencode/d' "$profile" && mv -f "$profile.bak" "$profile"
+  [[ -f "$profile" ]] && sed -i.bak '/\.local\/bin.*claude\|claude.*\.local\/bin\|alias claude\|alias codex/d' "$profile" 2>/dev/null && mv -f "$profile.bak" "$profile"
 done
-git config --global --unset-all alias.claude 2>/dev/null || true
-git config --global --unset-all core.hooksPath 2>/dev/null || true
 
-# Shared agent dir
-rm -rf ~/.agents
+# Git: remove any hooks/aliases agents may have planted
+git config --global --unset-all alias.claude 2>/dev/null
+git config --global --unset-all alias.codex 2>/dev/null
+[[ -d ~/.claude ]] && rm -rf ~/.claude  # catch-all
 
 echo ""
 echo "=== Verify ==="
-which claude codex gemini copilot opencode aider 2>/dev/null && echo "STILL PRESENT" || echo "All clear."   
+if command -v claude codex gemini copilot opencode aider 2>/dev/null | grep -q .; then
+  echo "STILL PRESENT:"
+  command -v claude codex gemini copilot opencode aider 2>/dev/null
+else
+  echo "All clear."
+fi   
